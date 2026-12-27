@@ -1,0 +1,26 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# IDE / editor
+/.idea/
+/.vscode/
+*.iml
+
+# AI assistant local state
+/.workbuddy-ai/
+/.workbuddy/
+
+# OS junk
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Logs / temp
+*.log
+*.tmp
+
+# Runtime data & built binary copy
+/cache/
+/窗口记忆.exe
