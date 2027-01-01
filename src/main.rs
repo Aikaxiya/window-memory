@@ -44,7 +44,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_VREDRAW, GWLP_USERDATA, HTCAPTION, HTCLIENT, IDC_ARROW, IDC_HAND, MF_SEPARATOR, MF_STRING,
     MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_NCPAINT,
     WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSCOMMAND, WNDCLASSEXW, WS_MINIMIZEBOX,
     WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
@@ -1522,6 +1523,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 return 0;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_NCPAINT => {
+            // 客户区经 WM_NCCALCSIZE 已覆盖整个窗口，默认处理会把经典 GDI 边框
+            // 直接画在窗口边缘上，这里直接吞掉
+            0
+        }
+        WM_NCACTIVATE => {
+            // lParam = -1：激活状态切换（失焦/点回窗口）时不重绘非客户区，
+            // 否则系统会在边缘画一圈边框，拖动时残留成一圈“多余的边框”
+            DefWindowProcW(hwnd, msg, wparam, -1)
         }
         WM_NCHITTEST => {
             let mut pt = POINT {
