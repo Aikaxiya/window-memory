@@ -29,6 +29,10 @@ pub struct AppEntry {
     /// 记住的窗口外框坐标 [left, top, right, bottom]（物理像素），None 表示尚未记录
     #[serde(default)]
     pub rect: Option<[i32; 4]>,
+    /// 保存 rect 时目标窗口的 DPI（GetDpiForWindow，96 = 100% 缩放）。
+    /// 恢复时若当前 DPI 不同，按比例缩放宽高，避免跨缩放比例的屏幕上窗口大小错误。
+    #[serde(default)]
+    pub rect_dpi: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

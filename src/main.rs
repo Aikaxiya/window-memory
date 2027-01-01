@@ -929,6 +929,7 @@ impl AppUi {
                             source: src,
                             target: tgt,
                             rect: None,
+                            rect_dpi: None,
                         });
                     }
                     (cache.clone(), existed)

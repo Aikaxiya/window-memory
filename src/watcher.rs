@@ -12,6 +12,7 @@ use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HWND, LPARAM, RE
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
 };
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -43,6 +44,8 @@ struct AppState {
     hwnd: isize,
     enforce_until: Instant,
     last_rect: Option<[i32; 4]>,
+    /// 与 last_rect 配套记录的窗口 DPI（窗口隐藏后句柄失效，供隐藏时保存用）
+    last_dpi: Option<u32>,
     stable_since: Instant,
     /// 窗口刚出现时的位置（通常是程序自己居中后的位置）
     appear_rect: [i32; 4],
@@ -121,16 +124,20 @@ fn run(shared: Arc<Shared>) {
                     Some(mut st) if st.hwnd == hwnd => {
                         // 同一个窗口，继续跟踪 / 校正
                         let saved = entry.rect;
+                        let dpi = window_dpi(hwnd);
                         let zoomed = is_zoomed(hwnd);
                         if now < st.enforce_until && saved.is_some() {
                             if !zoomed {
                                 if user_is_moving(hwnd) {
                                     // 用户正在拖动窗口：停止强制拉回，松手后按新位置保存
                                     st.enforce_until = now;
-                                } else if let Some(target) = clamp_rect(saved.unwrap()) {
+                                } else if let Some(target) =
+                                    clamp_rect(rescale_rect(saved.unwrap(), entry.rect_dpi, dpi))
+                                {
                                     if rect == target {
                                         st.move_blocked = false;
                                         st.last_rect = Some(target);
+                                        st.last_dpi = dpi;
                                         st.retries = 0;
                                     } else if st.retries >= 6 {
                                         // 多次尝试仍对不齐（如窗口有最小尺寸限制），放弃本次校正
@@ -145,6 +152,7 @@ fn run(shared: Arc<Shared>) {
                         } else if !zoomed {
                             if st.last_rect != Some(rect) {
                                 st.last_rect = Some(rect);
+                                st.last_dpi = dpi;
                                 st.stable_since = now;
                             } else if saved != Some(rect)
                                 && now.duration_since(st.stable_since) >= SETTLE
@@ -155,8 +163,10 @@ fn run(shared: Arc<Shared>) {
                                     && rect == st.appear_rect
                                     && saved != Some(st.appear_rect);
                                 if !looks_like_appear {
-                                    if update_rect(&shared, &exe, rect) {
-                                        shared.log(&format!("saved {exe} -> {rect:?}"));
+                                    if update_rect(&shared, &exe, rect, dpi) {
+                                        shared.log(&format!(
+                                            "saved {exe} -> {rect:?} dpi={dpi:?}"
+                                        ));
                                     }
                                 }
                             }
@@ -241,10 +251,12 @@ fn on_appear(
     now: Instant,
 ) -> AppState {
     let zoomed = is_zoomed(hwnd);
+    let dpi = window_dpi(hwnd);
     let mut st = AppState {
         hwnd,
         enforce_until: now,
         last_rect: if zoomed { None } else { Some(rect) },
+        last_dpi: dpi,
         stable_since: now,
         appear_rect: rect,
         move_blocked: false,
@@ -254,10 +266,11 @@ fn on_appear(
     match entry.rect {
         Some(saved) => {
             shared.log(&format!(
-                "window appeared: {exe} hwnd={hwnd:#x} rect={rect:?} saved={saved:?}"
+                "window appeared: {exe} hwnd={hwnd:#x} rect={rect:?} dpi={dpi:?} saved={saved:?} saved_dpi={:?}",
+                entry.rect_dpi
             ));
             if !zoomed {
-                if let Some(target) = clamp_rect(saved) {
+                if let Some(target) = clamp_rect(rescale_rect(saved, entry.rect_dpi, dpi)) {
                     if rect != target {
                         if try_move(shared, exe, hwnd, target, &mut st, false) {
                             shared.log(&format!("restore {exe} -> {target:?}"));
@@ -271,8 +284,8 @@ fn on_appear(
         }
         None => {
             if !zoomed {
-                if update_rect(shared, exe, rect) {
-                    shared.log(&format!("record initial position {exe} -> {rect:?}"));
+                if update_rect(shared, exe, rect, dpi) {
+                    shared.log(&format!("record initial position {exe} -> {rect:?} dpi={dpi:?}"));
                 }
             }
         }
@@ -292,6 +305,7 @@ fn try_move(
     if move_window(hwnd, target) {
         st.move_blocked = false;
         st.last_rect = Some(target);
+        st.last_dpi = window_dpi(hwnd);
         if is_retry {
             shared.log(&format!("re-apply {exe} -> {target:?}"));
         }
@@ -317,22 +331,25 @@ fn flush(shared: &Arc<Shared>, exe: &str, entry: &AppEntry, st: &AppState) {
         if entry.rect.is_some() && last == st.appear_rect && entry.rect != Some(last) {
             return;
         }
-        if update_rect(shared, exe, last) {
+        if update_rect(shared, exe, last, st.last_dpi) {
             shared.log(&format!("save on hide/close {exe} -> {last:?}"));
         }
     }
 }
 
-fn update_rect(shared: &Arc<Shared>, exe: &str, rect: [i32; 4]) -> bool {
+fn update_rect(shared: &Arc<Shared>, exe: &str, rect: [i32; 4], dpi: Option<u32>) -> bool {
     let snapshot = {
         let mut cache = shared.cache.lock().unwrap();
         let Some(a) = cache.apps.iter_mut().find(|a| a.exe.eq_ignore_ascii_case(exe)) else {
             return false;
         };
-        if a.rect == Some(rect) {
+        if a.rect == Some(rect) && (dpi.is_none() || a.rect_dpi == dpi) {
             return false;
         }
         a.rect = Some(rect);
+        if dpi.is_some() {
+            a.rect_dpi = dpi;
+        }
         cache.clone()
     };
     shared.save(&snapshot);
@@ -424,6 +441,36 @@ fn process_exe_name(pid: u32) -> Option<String> {
 
 fn is_zoomed(hwnd: isize) -> bool {
     unsafe { IsZoomed(hwnd as HWND) != 0 }
+}
+
+/// 目标窗口当前生效的 DPI（96 = 100% 缩放）；句柄无效时返回 None。
+/// 对 PMv2 窗口是所在显示器的 DPI，对 DPI-unaware 窗口是系统 DPI——
+/// 恰好就是 Windows 用来决定该窗口物理尺寸的那个比例。
+fn window_dpi(hwnd: isize) -> Option<u32> {
+    let dpi = unsafe { GetDpiForWindow(hwnd as HWND) };
+    if dpi == 0 {
+        None
+    } else {
+        Some(dpi)
+    }
+}
+
+/// 保存与恢复时的缩放比例（DPI）不同时，按比例缩放宽高（Windows 对跨 DPI
+/// 窗口也是按这个比例给 WM_DPICHANGED 的建议矩形）。位置不动，越界由 clamp 兜底。
+fn rescale_rect(saved: [i32; 4], saved_dpi: Option<u32>, cur_dpi: Option<u32>) -> [i32; 4] {
+    let (Some(sd), Some(cd)) = (saved_dpi, cur_dpi) else {
+        return saved;
+    };
+    if sd == 0 || sd == cd {
+        return saved;
+    }
+    let ratio = cd as f32 / sd as f32;
+    let w = (((saved[2] - saved[0]) as f32) * ratio).round() as i32;
+    let h = (((saved[3] - saved[1]) as f32) * ratio).round() as i32;
+    if w < 60 || h < 60 {
+        return saved;
+    }
+    [saved[0], saved[1], saved[0] + w, saved[1] + h]
 }
 
 /// 目标窗口是否正处于用户拖动/缩放循环中（此时不应把它拉回记忆位置）
