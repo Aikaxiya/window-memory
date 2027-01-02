@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -96,7 +97,22 @@ impl Shared {
     pub fn log(&self, msg: &str) {
         let _ = fs::create_dir_all(&self.cache_dir);
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&self.log_path) {
-            let _ = writeln!(f, "[{:>8.2}s] {}", self.start.elapsed().as_secs_f32(), msg);
+            // 带绝对时间，方便跨多次启动排查问题
+            let mut st = unsafe { std::mem::zeroed() };
+            unsafe {
+                GetLocalTime(&mut st);
+            }            let _ = writeln!(
+                f,
+                "[{:04}-{:02}-{:02} {:02}:{:02}:{:02}] [{:>8.2}s] {}",
+                st.wYear,
+                st.wMonth,
+                st.wDay,
+                st.wHour,
+                st.wMinute,
+                st.wSecond,
+                self.start.elapsed().as_secs_f32(),
+                msg
+            );
         }
     }
 }

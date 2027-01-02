@@ -1653,11 +1653,15 @@ fn main() {
     {
         let existing = sys::find_window_by_title(APP_TITLE);
         if !existing.is_null() {
-            sys::show_window(existing);
-            if !sys::is_elevated() {
-                std::thread::sleep(Duration::from_millis(200));
-                if sys::is_window_hidden_or_iconic(existing) && sys::try_elevate(false) {
-                    return;
+            // 静默启动（开机自启/唤醒后的重复触发）：已有实例在跑就直接退出，
+            // 保持后台安静，不把旧实例的窗口弹出来
+            if !silent {
+                sys::show_window(existing);
+                if !sys::is_elevated() {
+                    std::thread::sleep(Duration::from_millis(200));
+                    if sys::is_window_hidden_or_iconic(existing) && sys::try_elevate(false) {
+                        return;
+                    }
                 }
             }
             return;
